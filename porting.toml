@@ -360,6 +360,11 @@ next_action = ["Record clock/PHY/reset initialization ownership and the SMMU str
 
 [[area.evidence]]
 kind = "source"
+reference = "scripts/prepare-sheng-ufs-upgrade.py"
+result = "The 12 GB macOS upgrade workflow checks the exact ShengUfs revision and selects the single unixnu GPT entry. Offline tests against the saved GPT selected that partition. A userdata-only GPT failed before reading a root manifest. No v1.0.2 device test is implied."
+
+[[area.evidence]]
+kind = "source"
 reference = "https://github.com/UniXNU/ShengUfs/blob/e2b32cc429e8cf1501161c1d8c517f8994ceb9b2/NativeUfs.cpp"
 result = "Implementation and configuration described in this section"
 
