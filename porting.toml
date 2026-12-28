@@ -2078,6 +2078,11 @@ next_action = ["Attach artifact paths and exact source revisions to the next ima
 
 [[area.evidence]]
 kind = "source"
+reference = ".github/workflows/package.yml"
+result = "The 06 RAM build extracts both fingerprint TAs from the pinned sheng archive before runtime preparation. It requires the pinned sizes and SHA-256 digests before packaging and enables strict TA staging. The final image still needs an independent content check. No hardware validation is implied."
+
+[[area.evidence]]
+kind = "source"
 reference = "scripts/usb-xhci-26C5035r.json"
 result = "The macOS 27.3 xHCI class layout gained method names. Its kernelcache hash, slot targets and diversities are unchanged."
 

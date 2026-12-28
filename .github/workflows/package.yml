@@ -67,6 +67,7 @@ jobs:
     timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
+      UNIXNU_REQUIRE_FINGERPRINT_TA: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -326,6 +327,28 @@ jobs:
           done
           [ "$ok" = 1 ]
 
+      # runtime.prepare consumes the two TAs before firmware.build's own preflight.
+      - name: Extract and verify both sheng fingerprint TAs before runtime packaging
+        working-directory: device
+        run: |
+          set -euo pipefail
+          export UNIXNU_DEVICE="$PWD"
+          python3 scripts/download-sheng-firmware.py
+          python3 scripts/extract-sheng-firmware.py --delete-archive
+          python3 scripts/stage-fingerprint-firmware.py "$RUNNER_TEMP/sheng-fp-preflight"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          manifest = json.loads(pathlib.Path("firmware/fingerprint/manifest.json").read_text())
+          stage = pathlib.Path(os.environ["RUNNER_TEMP"]) / "sheng-fp-preflight" / manifest["prefix"]
+          for name in ("fpcsheng.mbn", "keymint.mbn"):
+              spec = manifest["files"][name]
+              data = (stage / name).read_bytes()
+              digest = hashlib.sha256(data).hexdigest()
+              if len(data) != spec["bytes"] or digest not in [spec["sha256"], *spec.get("alt_sha256", [])]:
+                  raise SystemExit("Unexpected fingerprint TA: " + name)
+              print("Checked", name, len(data), digest)
+          PY
+
       - name: package
         working-directory: device
         env:
@@ -366,7 +389,7 @@ jobs:
           if manifest["runtime"]["inputs"]["data_ramdisk"] != inputs["data_seed_sha256"]:
               raise SystemExit("Data seed changed")
           args = manifest["kernel_command_line"].split()
-          if "aks-data-identity=1" not in args or any(x.startswith(("autoreset=", "data-reset=")) for x in args):
+          if not {"aks-data-identity=1", "aks-keybag=0", "fingerprint=1", "data-persist=2"}.issubset(args) or any(x.startswith(("autoreset=", "data-reset=")) for x in args):
               raise SystemExit("Wrong upgrade configuration")
           with zipfile.ZipFile("upgrade.zip", "x", compression=zipfile.ZIP_DEFLATED, compresslevel=2) as z:
               for name, filename in files.items():
@@ -386,7 +409,7 @@ jobs:
       - name: Upload encrypted boot, kernel and manifest only
         uses: actions/upload-artifact@v4
         with:
-          name: sheng-v102-12gb-encrypted
+          name: sheng-06-fingerprint-12gb-encrypted
           path: upgrade.cms
           compression-level: 0
           retention-days: 1
