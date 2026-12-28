@@ -360,6 +360,11 @@ next_action = ["Record clock/PHY/reset initialization ownership and the SMMU str
 
 [[area.evidence]]
 kind = "source"
+reference = "scripts/prepare-sheng-ufs-upgrade.py"
+result = "The 12 GB macOS upgrade workflow checks the exact ShengUfs revision and selects the single unixnu GPT entry. Offline tests against the saved GPT selected that partition. A userdata-only GPT failed before reading a root manifest. No v1.0.2 device test is implied."
+
+[[area.evidence]]
+kind = "source"
 reference = "https://github.com/UniXNU/ShengUfs/blob/e2b32cc429e8cf1501161c1d8c517f8994ceb9b2/NativeUfs.cpp"
 result = "Implementation and configuration described in this section"
 
@@ -2091,6 +2096,11 @@ findings = ["The selected --icon-path capture requests the chosen IconServices t
 completion = ["Kernel and prelink succeed, payload contains all declared inputs, and the boot image matches the bootloader format and size limit."]
 limits = ["Device logging confirms the reference/import repair passed corecrypto initialization and reached the native legacy-display constructor. The next failure exposed unrelocated absolute adapter branches. Hardware verifies the branch repair and vnode descriptor repair through OS/SystemCryptex mounting. The final collection still reports two unresolved data references and 24 trap references; later boot validation must be recorded separately.", "Image output depends on the selected ABI audits, firmware and volume policy inputs."]
 next_action = ["Attach artifact paths and exact source revisions to the next image build record."]
+
+[[area.evidence]]
+kind = "source"
+reference = ".github/workflows/package.yml"
+result = "The 08 native Touch ID RAM build extracts both fingerprint TAs from the pinned sheng archive before runtime preparation. It requires the pinned sizes and SHA-256 digests before packaging and enables strict TA staging. The final image still needs an independent content check. No hardware validation is implied."
 
 [[area.evidence]]
 kind = "source"
