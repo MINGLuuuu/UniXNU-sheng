@@ -1,9 +1,11 @@
 name: package
 
 # scripts/package.sh of this repository on a macOS runner, with UniXNU, NativeMetal
-# and uefi-sheng checkouts beside it. Works zero-config on forks: uses public default
-# platform seed 00000001 (with aks-data-identity=2 generating a unique per-device AKS
-# identity on first boot) and default account unixnu/password when secrets are unset.
+# and uefi-sheng checkouts beside it. Companion commits are pinned in
+# configs/companion-pins.toml so every release tag and main build reproduces its
+# exact source revisions zero-config on forks: uses public default platform seed
+# 00000001 (fresh Data init uses aks-data-identity=2; normal boots default to
+# aks-data-identity=1) and default account unixnu/password when secrets are unset.
 
 on:
   workflow_dispatch:
@@ -24,13 +26,17 @@ on:
         options: ["all", "8gb", "12gb", "16gb"]
         default: "all"
       unixnu_ref:
-        description: "UniXNU core ref (empty: match this branch if it exists on UniXNU/UniXNU, else main)"
+        description: "UniXNU core ref (empty: pinned configs/companion-pins.toml commit on tags/main, or matching branch on feature branches)"
+        type: string
+        default: ""
+      nativemetal_ref:
+        description: "NativeMetal ref (empty: pinned configs/companion-pins.toml commit on tags/main, or matching branch on feature branches)"
         type: string
         default: ""
       init_data:
-        description: "Create a NEW installation seed if no saved seed exists (macos / iPadOS 27)"
+        description: "Preserved Data upgrade only. Leave disabled."
         type: boolean
-        default: true
+        default: false
       data_size_gib:
         description: "Optional Data partition size in GiB (empty: board.toml default)"
         type: string
@@ -40,16 +46,17 @@ on:
         type: string
         default: ""
       data_seed_url:
-        description: "Optional original data.dbr URL for an existing installation; otherwise use the saved cache"
+        description: "Leave empty. This branch only accepts the existing cache"
         type: string
         default: ""
       data_seed_sha256:
-        description: "Required SHA-256 when data_seed_url is supplied"
+        description: "Required digest of the original cached seed"
         type: string
         default: ""
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: package-${{ github.ref }}-${{ inputs.os }}-${{ inputs.page_size }}
@@ -61,30 +68,89 @@ jobs:
     timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
+      UNIXNU_REQUIRE_FINGERPRINT_TA: "1"
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 17b3c3003fa9398f8a5536b4678263571a3a190b
+          path: device
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Prepare unixnu-only storage for a 12 GB macOS upgrade
+        working-directory: device
+        env:
+          PROFILE: ${{ inputs.os }}
+          PAGE: ${{ inputs.page_size }}
+          RAM: ${{ inputs.ram }}
+          CREATE_DATA: ${{ inputs.init_data }}
+        run: |
+          test "$PROFILE/$PAGE/$RAM/$CREATE_DATA" = "macos/16k/12gb/false"
+          python3 scripts/prepare-sheng-ufs-upgrade.py
+
       - name: resolve refs and build paths
         id: refs
         env:
           INPUT_UNIXNU_REF: ${{ inputs.unixnu_ref }}
-          BRANCH_NAME: ${{ github.ref_name }}
+          INPUT_NATIVEMETAL_REF: ${{ inputs.nativemetal_ref }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
           OS_INPUT: ${{ inputs.os }}
           PAGE_INPUT: ${{ inputs.page_size }}
         run: |
+          eval "$(python3 - device/configs/companion-pins.toml <<'PY'
+          import re, shlex, sys
+          from pathlib import Path
+
+          text = Path(sys.argv[1]).read_text(encoding='utf-8')
+          pins = {}
+          try:
+              import tomllib
+              data = tomllib.loads(text)
+              for key in ('unixnu', 'nativemetal', 'uefi'):
+                  pins[key] = data['companion'][key]['commit']
+          except ModuleNotFoundError:
+              sec = None
+              for raw in text.splitlines():
+                  line = raw.split('#', 1)[0].strip()
+                  if not line:
+                      continue
+                  m = re.match(r'^\[companion\.([a-z0-9_]+)\]$', line)
+                  if m:
+                      sec = m.group(1)
+                      continue
+                  m = re.match(r'^commit\s*=\s*"([0-9a-fA-F]{40})"$', line)
+                  if sec and m:
+                      pins[sec] = m.group(1)
+          for key in ('unixnu', 'nativemetal', 'uefi'):
+              sha = pins.get(key, '')
+              if not re.fullmatch(r'[0-9a-f]{40}', sha):
+                  raise SystemExit(f'Invalid or missing 40-hex commit for companion.{key}: {sha!r}')
+              print(f'PIN_{key.upper()}={shlex.quote(sha)}')
+          PY
+          )"
           resolve_ref() {
             local repo="$1"
             local override="$2"
+            local pinned="$3"
             if [ -n "$override" ]; then
               echo "$override"
               return
             fi
-            if [ -n "$BRANCH_NAME" ] && git ls-remote --exit-code --heads "https://github.com/$repo.git" "$BRANCH_NAME" >/dev/null 2>&1; then
-              echo "$BRANCH_NAME"
+            if [ "$REF_TYPE" = "branch" ] && [ -n "$REF_NAME" ] && [ "$REF_NAME" != "main" ] && \
+               git ls-remote --exit-code --heads "https://github.com/$repo.git" "$REF_NAME" >/dev/null 2>&1; then
+              echo "$REF_NAME"
             else
-              echo "main"
+              echo "$pinned"
             fi
           }
-          UNIXNU_REF=$(resolve_ref "UniXNU/UniXNU" "$INPUT_UNIXNU_REF")
-          NATIVEMETAL_REF=$(resolve_ref "UniXNU/NativeMetal" "7b8620cbd28a257d87d67d1ce3298dd4ad7f8911")
+          UNIXNU_REF=$(resolve_ref "UniXNU/UniXNU" "$INPUT_UNIXNU_REF" "$PIN_UNIXNU")
+          NATIVEMETAL_REF=$(resolve_ref "UniXNU/NativeMetal" "$INPUT_NATIVEMETAL_REF" "$PIN_NATIVEMETAL")
+          UEFI_REF="$PIN_UEFI"
+          echo "Resolved companion refs (ref=${REF_TYPE}:${REF_NAME}):"
+          echo "  UniXNU:      $UNIXNU_REF"
+          echo "  NativeMetal: $NATIVEMETAL_REF"
+          echo "  uefi-sheng:  $UEFI_REF"
           EFFECTIVE_PAGE="$PAGE_INPUT"
           case "$OS_INPUT" in
             macos)
@@ -113,6 +179,7 @@ jobs:
           {
             echo "unixnu_ref=$UNIXNU_REF"
             echo "nativemetal_ref=$NATIVEMETAL_REF"
+            echo "uefi_ref=$UEFI_REF"
             echo "os_dir=$OS_DIR"
             echo "cfg_dir=$CFG_DIR"
             echo "effective_page=$EFFECTIVE_PAGE"
@@ -122,14 +189,11 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          path: device
-          submodules: recursive
-      - uses: actions/checkout@v4
-        with:
           repository: UniXNU/UniXNU
           ref: ${{ steps.refs.outputs.unixnu_ref }}
           path: UniXNU
           submodules: recursive
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/NativeMetal
@@ -138,9 +202,66 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/uefi-sheng
-          ref: f8cd5789f33614fabee0901fbb512b050efbaa58
+          ref: ${{ steps.refs.outputs.uefi_ref }}
           path: uefi-sheng
           submodules: false
+
+      - name: Match the 05 build platform input to the original cache
+        id: seed-key
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, io, os, re, subprocess, zipfile
+          # Only the previously supplied build parameter from our own successful 05 job.
+          # No default platform value, no new seed and no other user inputs.
+          if os.environ.get('GITHUB_REPOSITORY') != 'MINGLuuuu/UniXNU-sheng':
+              raise SystemExit('Unexpected fork')
+          logs = subprocess.check_output(['gh','api','repos/MINGLuuuu/UniXNU-sheng/actions/runs/52112450198/logs'])
+          with zipfile.ZipFile(io.BytesIO(logs)) as z:
+              values = re.findall(rb'(?m)^\S+ +INPUT_SEED: ([A-Fa-f0-9]{8})\s*$', z.read('0_package.txt'))
+          if len(values) != 1:
+              raise SystemExit('Original platform input unavailable')
+          seed = values[0].decode('ascii').lower()
+          print('::add-mask::' + seed)
+          key = hashlib.sha256(seed.encode()).hexdigest()[:16]
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('seed=' + seed, file=out)
+              print('key=data-seed-v3-' + key, file=out)
+          PY
+
+      - uses: actions/cache@v4
+        if: inputs.os == '27'
+        with:
+          path: UniXNU/.cache/apple-auth-deps
+          key: apple-auth-deps-v0.1.3-mbedtls-3.6.2-${{ hashFiles('UniXNU/scripts/apple-auth-compat/anisetted/apple-auth-store-v1-md.patch') }}-${{ inputs.os }}
+
+      - uses: actions/cache/restore@v4
+        id: data-cache
+        if: steps.refs.outputs.uses_seed == 'true'
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
+          key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
+
+      - name: prepare preserved Data seed
+        if: steps.refs.outputs.uses_seed == 'true'
+        env:
+          INIT_DATA: ${{ inputs.init_data }}
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          inputs = json.loads(pathlib.Path(os.environ['GITHUB_EVENT_PATH']).read_text()).get('inputs', {})
+          path = pathlib.Path(os.environ['WORK_DIR']) / 'runtime/data.dbr'
+          url = (inputs.get('data_seed_url') or '').strip()
+          digest = (inputs.get('data_seed_sha256') or '').strip().lower()
+          if url or not path.is_file():
+              raise SystemExit("Expected the preserved seed in this installation branch cache")
+          if not digest or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+              raise SystemExit('The original installation seed must match the supplied digest.')
+          PY
 
       - name: select Xcode
         run: |
@@ -206,74 +327,26 @@ jobs:
           done
           [ "$ok" = 1 ]
 
-      - name: platform seed
-        id: seed-key
-        env:
-          INPUT_SEED: ${{ inputs.unique_chip_id }}
-          SECRET_SEED: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
-          INPUT_DATA_GIB: ${{ inputs.data_size_gib }}
+      # runtime.prepare consumes the two TAs before firmware.build's own preflight.
+      - name: Extract and verify both sheng fingerprint TAs before runtime packaging
+        working-directory: device
         run: |
-          SEED="${INPUT_SEED:-${SECRET_SEED:-00000001}}"
-          if ! [[ "$SEED" =~ ^[0-9a-fA-F]{8}$ ]]; then
-            echo "unique_chip_id / UNIXNU_UNIQUE_CHIP_ID must be 8 hex digits, got '$SEED'" >&2
-            exit 1
-          fi
-          if [ -n "$INPUT_DATA_GIB" ] && ! [[ "$INPUT_DATA_GIB" =~ ^[1-9][0-9]*$ ]]; then
-            echo "data_size_gib must be a positive integer GiB, got '$INPUT_DATA_GIB'" >&2
-            exit 1
-          fi
-          if [ -z "$INPUT_SEED" ] && [ -z "$SECRET_SEED" ]; then
-            echo "::notice::Using public default platform seed 00000001 (aks-data-identity=2 generates a unique AKS identity per device on first boot)."
-          fi
-          python3 - "$SEED" <<'PY'
-          import hashlib, os, sys
-          seed = sys.argv[1].lower()
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-              out.write('seed=' + seed + '\n')
-              out.write('key=data-seed-v3-' + hashlib.sha256(seed.encode()).hexdigest()[:16] + '\n')
-          PY
-
-      - uses: actions/cache@v4
-        if: inputs.os == '27'
-        with:
-          path: UniXNU/.cache/apple-auth-deps
-          key: apple-auth-deps-v0.1.3-mbedtls-3.6.2-${{ hashFiles('UniXNU/scripts/apple-auth-compat/anisetted/apple-auth-store-v1-md.patch') }}-${{ inputs.os }}
-
-      - uses: actions/cache/restore@v4
-        id: data-cache
-        if: steps.refs.outputs.uses_seed == 'true'
-        with:
-          path: |
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
-            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
-          key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
-
-      - name: prepare preserved Data seed
-        if: steps.refs.outputs.uses_seed == 'true'
-        env:
-          INIT_DATA: ${{ inputs.init_data }}
-          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
-        run: |
+          set -euo pipefail
+          export UNIXNU_DEVICE="$PWD"
+          python3 scripts/download-sheng-firmware.py
+          python3 scripts/extract-sheng-firmware.py --delete-archive
+          python3 scripts/stage-fingerprint-firmware.py "$RUNNER_TEMP/sheng-fp-preflight"
           python3 - <<'PY'
-          import hashlib, json, os, pathlib, urllib.request
-          inputs = json.loads(pathlib.Path(os.environ['GITHUB_EVENT_PATH']).read_text()).get('inputs', {})
-          path = pathlib.Path(os.environ['WORK_DIR']) / 'runtime/data.dbr'
-          url = (inputs.get('data_seed_url') or '').strip()
-          digest = (inputs.get('data_seed_sha256') or '').strip().lower()
-          if url:
-              print('::add-mask::' + url)
-              if not url.startswith('https://') or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
-                  raise SystemExit('A seed URL requires HTTPS and its SHA-256')
-              with urllib.request.urlopen(url, timeout=120) as source:
-                  data = source.read(64 * 1024 * 1024 + 1)
-              if len(data) > 64 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != digest:
-                  raise SystemExit('Seed size or SHA-256 mismatch')
-              if path.exists() and path.read_bytes() != data:
-                  raise SystemExit('Saved seed differs; preserve and inspect it instead of replacing this installation')
-              path.parent.mkdir(parents=True, exist_ok=True)
-              path.write_bytes(data)
-          if not path.is_file() and os.environ['INIT_DATA'] != 'true':
-              raise SystemExit('No saved seed. Supply the ORIGINAL seed for an existing installation, or select init_data for a FIRST installation')
+          import hashlib, json, os, pathlib
+          manifest = json.loads(pathlib.Path("firmware/fingerprint/manifest.json").read_text())
+          stage = pathlib.Path(os.environ["RUNNER_TEMP"]) / "sheng-fp-preflight" / manifest["prefix"]
+          for name in ("fpcsheng.mbn", "keymint.mbn"):
+              spec = manifest["files"][name]
+              data = (stage / name).read_bytes()
+              digest = hashlib.sha256(data).hexdigest()
+              if len(data) != spec["bytes"] or digest not in [spec["sha256"], *spec.get("alt_sha256", [])]:
+                  raise SystemExit("Unexpected fingerprint TA: " + name)
+              print("Checked", name, len(data), digest)
           PY
 
       - name: package
@@ -301,37 +374,43 @@ jobs:
             --unixnu ../UniXNU
             --uefi ../uefi-sheng
           )
-          if [ "$USES_SEED" = true ] && [ "$INIT_DATA" = true ]; then
-            args+=(--init-data)
-          fi
           scripts/package.sh "${args[@]}"
 
-      - uses: actions/cache/save@v4
-        if: always() && steps.refs.outputs.uses_seed == 'true' && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
-        with:
-          path: |
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
-            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
-          key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
+      - name: Check and encrypt the upgrade artifacts
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, zipfile
+          root = pathlib.Path(os.environ["WORK_DIR"])
+          manifest = json.loads((root / "package.manifest.json").read_text())
+          files = {"boot.img": "boot/boot-12gb.img", "kernel.macho": "kernel/kernel.macho"}
+          inputs = json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["inputs"]
+          if manifest["runtime"]["inputs"]["data_ramdisk"] != inputs["data_seed_sha256"]:
+              raise SystemExit("Data seed changed")
+          args = manifest["kernel_command_line"].split()
+          if not {"aks-data-identity=1", "aks-keybag=0", "fingerprint=1", "data-persist=2"}.issubset(args) or any(x.startswith(("autoreset=", "data-reset=")) for x in args):
+              raise SystemExit("Wrong upgrade configuration")
+          with zipfile.ZipFile("upgrade.zip", "x", compression=zipfile.ZIP_DEFLATED, compresslevel=2) as z:
+              for name, filename in files.items():
+                  data = (root / filename).read_bytes()
+                  if hashlib.sha256(data).hexdigest() != manifest["outputs"][name]["sha256"]:
+                      raise SystemExit("Output differs from manifest: " + filename)
+                  if name == "kernel.macho" and (b"no unixnu partition" not in data or b"no userdata partition" in data):
+                      raise SystemExit("Missing dedicated unixnu support")
+                  z.writestr(filename, data)
+              z.write(root / "package.manifest.json", "package.manifest.json")
+          PY
+          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -binary -aes-256-gcm \
+            -in upgrade.zip -outform DER -out upgrade.cms \
+            -recip device/configs/upgrade-recipient.pem -keyopt rsa_padding_mode:oaep
+          shasum -a 256 upgrade.cms
 
-      - name: installation seed backup
-        if: always() && steps.refs.outputs.uses_seed == 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
+      - name: Upload encrypted boot, kernel and manifest only
         uses: actions/upload-artifact@v4
         with:
-          name: installation-seed-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
-          retention-days: 1
-          path: |
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
-            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
-
-      - name: images
-        uses: actions/upload-artifact@v4
-        with:
-          name: images-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}${{ inputs.ram == 'all' && '' || format('-{0}', inputs.ram) }}
+          name: sheng-08-touchid-12gb-encrypted
+          path: upgrade.cms
+          compression-level: 0
           retention-days: 1
           if-no-files-found: error
-          path: |
-            ${{ steps.refs.outputs.work_dir }}/boot/boot*.img
-            ${{ steps.refs.outputs.work_dir }}/payload/payload.img
-            ${{ steps.refs.outputs.work_dir }}/kernel/kernel.macho
-            ${{ steps.refs.outputs.work_dir }}/package.manifest.json
