@@ -4,5 +4,11 @@
     "unixnu": "45d3308c932cc32ee3b604900ed4e347a4ba59d1",
     "nativemetal": "19d7e705ad716b3659908a7bc2eb7536de0b65e0",
     "uefi": "f8cd5789f33614fabee0901fbb512b050efbaa58"
+  },
+  "09": {
+    "device": "d08f67e108e3a123ad42b42c308fbc417da20951",
+    "unixnu": "114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197",
+    "nativemetal": "2ff51c48d99817a3ae586108388e8a3af4cd219b",
+    "uefi": "f8cd5789f33614fabee0901fbb512b050efbaa58"
   }
 }

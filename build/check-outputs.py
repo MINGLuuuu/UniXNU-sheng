@@ -14,8 +14,10 @@ import zipfile
 
 OS_PROFILE = "macos-27.3-26C5035r"
 ROOT = Path("UniXNU/out/sheng") / OS_PROFILE / "sheng_macos"
-RECIPIENT = Path("device/configs/upgrade-recipient.pem")
+RECIPIENT = Path("build/upgrade-recipient.pem")
 CERT_HASH = "18211b9eb9a5a9d4e7edf646d41f452610922bef657cb1d171311b941efc427e"
+PROFILES = json.loads(Path(__file__).with_name("profiles.json").read_bytes())
+KEYBAG = {"08": "aks-keybag=0", "09": "aks-keybag=1"}
 REPOS = {"device": "device", "unixnu": "UniXNU", "nativemetal": "NativeMetal", "uefi": "uefi-sheng"}
 MODULES = {
     "driver:ShengUfs": "d9cdb02ce0f9a601224612cbbc791dc71c101801",
@@ -82,7 +84,9 @@ def check_manifest(doc, pins, seed_hash, volume):
             uuid.UUID(runtime["data_volume_uuid"]) == volume, "packaged installation identity")
     args = doc["kernel_command_line"].split()
     require(not any("reset" in a.lower() for a in args), "reset flag")
-    for flag in ("aks-data-identity=1", "aks-keybag=0", "fingerprint=1", "data-persist=2", "gpu-addon=1"):
+    allowed = [flag for profile, flag in KEYBAG.items() if pins == PROFILES[profile]]
+    require(len(allowed) == 1, "profile selection")
+    for flag in ("aks-data-identity=1", allowed[0], "fingerprint=1", "data-persist=2", "gpu-addon=1"):
         key = flag.partition("=")[0]
         require([a for a in args if a.partition("=")[0].lstrip("-").lower() == key] == [flag], "boot flags")
 
@@ -130,10 +134,11 @@ def seal(openssl, temp, files, recipient=RECIPIENT):
 
 
 def main():
-    require(os.environ["PROFILE"] == "08", "unsupported profile")
+    profile = os.environ["PROFILE"]
+    require(profile in KEYBAG, "unsupported profile")
     require(not RECIPIENT.is_symlink() and digest(RECIPIENT.read_bytes()) == CERT_HASH, "recipient")
     temp = Path(os.environ["RUNNER_TEMP"])
-    pins = json.loads(Path("build/profiles.json").read_bytes())["08"]
+    pins = PROFILES[profile]
     step = sys.argv[1]
     if step == "sources":
         check_sources(pins)

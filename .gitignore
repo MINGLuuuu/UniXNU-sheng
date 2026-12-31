@@ -11,6 +11,8 @@
 !build/setup-macos.sh
 !build/package.sh
 !build/check-outputs.py
+!build/prepare-sheng-ufs-upgrade.py
+!build/upgrade-recipient.pem
 !tests/
 !tests/seed.test.cjs
 !tests/test-seal.py

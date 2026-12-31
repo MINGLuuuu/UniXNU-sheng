@@ -2,9 +2,9 @@
 # Run before restoring any installation data.
 set -euo pipefail
 cd "${GITHUB_WORKSPACE:?}"
-[[ "$(uname -s)" == Darwin && "${PROFILE:?}" == 08 ]]
+[[ "$(uname -s)" == Darwin && "${PROFILE:?}" =~ ^0[89]$ ]]
 python3 -I -B build/check-outputs.py sources
-python3 device/scripts/prepare-sheng-ufs-upgrade.py
+python3 -I -B build/prepare-sheng-ufs-upgrade.py
 
 export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
 if [[ ! -d "$DEVELOPER_DIR" ]]; then
