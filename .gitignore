@@ -13,5 +13,6 @@
 !build/check-outputs.py
 !tests/
 !tests/seed.test.cjs
+!tests/test-seal.py
 !vault/
 !vault/installation.enc

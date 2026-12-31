@@ -63,6 +63,8 @@ jobs:
           PY
       - name: Test integrity checks and staging with synthetic inputs
         run: node --test tests/seed.test.cjs
+      - name: Encrypt and recover a synthetic upgrade with a disposable certificate
+        run: python3 -I -B tests/test-seal.py
       - name: Authenticate the installation and check its identity in memory
         env:
           SHENG_SEED_KEY: ${{ secrets.SHENG_SEED_KEY }}

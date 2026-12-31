@@ -1,5 +1,6 @@
 """Fail closed on a changed sheng target, installation or encryption recipient."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -111,18 +112,19 @@ def validated_files(pins, seed_hash, volume):
     return files
 
 
-def seal(openssl, temp, files):
-    # Stream ZIP records to the encryption process. Never stage an unencrypted archive.
+def seal(openssl, temp, files, recipient=RECIPIENT):
+    # Keep the plaintext in memory. Some Windows pipes report bogus seek offsets to ZipFile.
     output = temp / "upgrade.cms"
     require(not output.exists() and not output.is_symlink(), "pre-existing output")
     with tempfile.TemporaryDirectory(dir=temp) as stage:
         sealed = Path(stage) / "upgrade.cms"
         cmd = [openssl, "cms", "-encrypt", "-binary", "-aes-256-gcm", "-outform", "DER",
-               "-out", str(sealed), "-recip", str(RECIPIENT), "-keyopt", "rsa_padding_mode:oaep"]
-        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
-            with zipfile.ZipFile(proc.stdin, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=2) as archive:
+               "-out", str(sealed), "-recip", str(recipient), "-keyopt", "rsa_padding_mode:oaep"]
+        with io.BytesIO() as buf:
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=2) as archive:
                 for name, data in files.items():
                     archive.writestr(name, data)
+            proc = subprocess.run(cmd, input=buf.getvalue(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         require(proc.returncode == 0 and sealed.stat().st_size > 0, "encryption")
         sealed.rename(output)
 
