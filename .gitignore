@@ -1,0 +1,17 @@
+*
+!.gitignore
+!.gitattributes
+!README.md
+!.github/
+!.github/workflows/
+!.github/workflows/dual-boot.yml
+!build/
+!build/profiles.json
+!build/seed.cjs
+!build/setup-macos.sh
+!build/package.sh
+!build/check-outputs.py
+!tests/
+!tests/seed.test.cjs
+!vault/
+!vault/installation.enc

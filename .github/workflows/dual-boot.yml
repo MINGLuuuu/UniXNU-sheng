@@ -1,0 +1,158 @@
+name: Sheng dual boot
+run-name: Sheng / ${{ inputs.operation || 'verify' }}
+
+on:
+  push:
+    branches: [dual-boot-build]
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Verify the sealed installation or build the pinned 08 upgrade
+        type: choice
+        required: true
+        default: verify
+        options: [verify, build-08]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sheng-dual-boot-isolated
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'MINGLuuuu/UniXNU-sheng' &&
+      github.ref == 'refs/heads/dual-boot-build' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: sheng-dual-boot
+      deployment: false
+    outputs:
+      device: ${{ steps.lock.outputs.device }}
+      unixnu: ${{ steps.lock.outputs.unixnu }}
+      nativemetal: ${{ steps.lock.outputs.nativemetal }}
+      uefi: ${{ steps.lock.outputs.uefi }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Validate build sources and entry points
+        id: lock
+        run: |
+          set -euo pipefail
+          bash -n build/setup-macos.sh
+          bash -n build/package.sh
+          python3 -I -B - <<'PY'
+          import json, os, pathlib, re
+          src = pathlib.Path('build/check-outputs.py')
+          compile(src.read_bytes(), src.name, 'exec')
+          pins = json.loads(pathlib.Path('build/profiles.json').read_bytes())['08']
+          if set(pins) != {'device', 'unixnu', 'nativemetal', 'uefi'}:
+              raise SystemExit('Incomplete build profile')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              for name, rev in pins.items():
+                  if not re.fullmatch('[0-9a-f]{40}', rev):
+                      raise SystemExit('Expected pinned source revisions')
+                  print(name + '=' + rev, file=out)
+          PY
+      - name: Test integrity checks and staging with synthetic inputs
+        run: node --test tests/seed.test.cjs
+      - name: Authenticate the installation and check its identity in memory
+        env:
+          SHENG_SEED_KEY: ${{ secrets.SHENG_SEED_KEY }}
+        run: node build/seed.cjs verify
+
+  package:
+    needs: verify
+    if: >-
+      needs.verify.result == 'success' &&
+      github.repository == 'MINGLuuuu/UniXNU-sheng' &&
+      github.ref == 'refs/heads/dual-boot-build' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      github.event_name == 'workflow_dispatch' && inputs.operation == 'build-08'
+    runs-on: macos-26
+    timeout-minutes: 360
+    environment:
+      name: sheng-dual-boot
+      deployment: false
+    env:
+      PROFILE: '08'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: device
+          ref: ${{ needs.verify.outputs.device }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: UniXNU/UniXNU
+          path: UniXNU
+          ref: ${{ needs.verify.outputs.unixnu }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: UniXNU/NativeMetal
+          path: NativeMetal
+          ref: ${{ needs.verify.outputs.nativemetal }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: UniXNU/uefi-sheng
+          path: uefi-sheng
+          ref: ${{ needs.verify.outputs.uefi }}
+          persist-credentials: false
+      - name: Check the source revisions, toolchain, storage target and sensor firmware
+        run: bash build/setup-macos.sh
+      - name: Stage original installation inputs
+        env:
+          SHENG_SEED_KEY: ${{ secrets.SHENG_SEED_KEY }}
+        run: |
+          umask 077
+          RUNNER_TEMP="$(cd "$RUNNER_TEMP" && pwd -P)" node build/seed.cjs restore
+      - name: Build and seal upgrade components
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          UNIXNU_UNIQUE_CHIP_ID=$(<"$RUNNER_TEMP/seed-platform")
+          [[ "$UNIXNU_UNIQUE_CHIP_ID" =~ ^[0-9a-f]{8}$ ]] || exit 1
+          printf '::add-mask::%s\n' "$UNIXNU_UNIQUE_CHIP_ID"
+          export UNIXNU_UNIQUE_CHIP_ID
+          bash build/package.sh
+      - name: Remove staged installation inputs
+        if: always()
+        run: |
+          python3 -I -B - <<'PY'
+          import os, pathlib
+          temp = pathlib.Path(os.environ['RUNNER_TEMP']).resolve()
+          root = pathlib.Path.cwd().resolve()
+          runtime = root / 'UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime'
+          if runtime.resolve() != runtime:
+              raise SystemExit('Unexpected runtime directory')
+          for path in (temp/'seed-platform', temp/'seed-expected.json',
+                       runtime/'data.dbr', runtime/'inputs.json'):
+              path.unlink(missing_ok=True)
+          PY
+      - name: Publish only the encrypted upgrade
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          path: ${{ runner.temp }}/upgrade.cms
+          name: sheng-08-encrypted-upgrade
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
